@@ -122,6 +122,7 @@
         const mount = host.querySelector('.strata-mount') || host;
         mount.innerHTML = '';
         const root = UI.root = h('div', { class: 'ts-app hebrew-ui-skip', dir: S.hebrew() ? 'rtl' : 'ltr' });
+        UI.languageCode = window.hebrewUi && window.hebrewUi.language ? window.hebrewUi.language() : (S.hebrew() ? 'he' : 'en');
         mount.append(root);
         root.append(topBar(), h('div', { class: 'ts-main' }, h('div', { class: 'ts-panel' }), stage()), h('div', { class: 'ts-message' }));
         renderPanel();
@@ -1054,9 +1055,23 @@
         g.fillText(T('from above'), 6, 13);
     }
 
+    // The loop sleeps while the stage is out of sight (another tab): it ran ~144 times a second on every tab and read
+    // the layout (offsetParent) each time, which on Forge's ~100,000-element page held the browser up. An
+    // IntersectionObserver on the canvas wakes it.
+    let ticking = false, seen = null, inSight = false;
+    function watchSight() {
+        if (!UI.canvas || seen === UI.canvas) return;
+        seen = UI.canvas;
+        new IntersectionObserver((entries) => {
+            inSight = entries.some((e) => e.isIntersecting);
+            if (inSight && !ticking) { ticking = true; requestAnimationFrame(tick); }
+        }).observe(UI.canvas);
+    }
     function tick(now) {
+        watchSight();
+        if (seen && !inSight) { ticking = false; return; }
         requestAnimationFrame(tick);
-        if (!E.doc || !E.renderer || E.recording || !UI.root || !UI.root.isConnected || !UI.canvas.offsetParent) return;
+        if (!E.doc || !E.renderer || E.recording || !UI.root || !UI.root.isConnected || !UI.canvas) return;
         const D = E.doc.shot.duration;
         const dt = Math.min(0.1, Math.max(0, (now - (UI.lastTick || now)) / 1000));
         UI.lastTick = now;
@@ -1119,11 +1134,20 @@
         window.addEventListener('keydown', keyboardSteering);
         window.addEventListener('keyup', keyboardSteering);
         window.addEventListener('blur', () => { held.clear(); E.steering.input.turn = 0; E.steering.input.climb = 0; });
-        E.start().then(() => { renderPanel(); }).catch(e => say(String(e.message || e), 'error'));
+        // the project opens when the tab is first shown: opening it with the page fetched all its frames (hundreds) while
+        // Forge's own page was starting, and held up everything else, the Lora cards among them (2026-11-15)
+        const begin = () => E.start().then(() => { renderPanel(); }).catch(e => say(String(e.message || e), 'error'));
+        // (checked, not observed: an IntersectionObserver missed the tab being shown)
+        if (UI.root.offsetParent !== null) begin();
+        else {
+            const seen = setInterval(() => { if (UI.root.offsetParent !== null) { clearInterval(seen); begin(); } }, 700);
+        }
         new ResizeObserver(() => fit()).observe(UI.view);
         new MutationObserver(() => {
             const dir = S.hebrew() ? 'rtl' : 'ltr';
-            if (UI.root && UI.root.dir !== dir) {
+            const code = window.hebrewUi && window.hebrewUi.language ? window.hebrewUi.language() : (S.hebrew() ? 'he' : 'en');
+            if (UI.root && (UI.root.dir !== dir || UI.languageCode !== code)) {
+                UI.languageCode = code;
                 UI.root.dir = dir; renderPanel();
                 const bar = UI.root.querySelector('.ts-bar'); if (bar) bar.replaceWith(topBar());
                 for (const [el, words, title] of UI.stageWords || []) { if (words) el.textContent = T(words); if (title) el.title = T(title); }
@@ -1131,6 +1155,7 @@
             }
         }).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
         window.addEventListener('beforeunload', () => { if (E.dirty) E.saveNow(); });
+        ticking = true;
         requestAnimationFrame(tick);
     }
     S.start = start;
